@@ -40,7 +40,9 @@ class FerroliCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self._consumption: dict[str, dict[str, Any]] = {}
         self._consumption_at: datetime | None = None
         # When each radiator was seen switching on: it only starts reporting a minute or so later.
-        self._on_since: dict[str, datetime | None] = {}
+        self._on_since: dict[str, datetime] = {}
+        # Radiators that were off at the last poll, so "already on at startup" isn't mistaken for "just switched on".
+        self._seen_off: set[str] = set()
 
     async def _async_update_data(self) -> dict[str, dict[str, Any]]:
         try:
@@ -72,13 +74,14 @@ class FerroliCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             for rid, rad in radiators.items():
                 rad["_consumo"] = self._consumption.get(rid, {})
                 if not should_heat(rad):
-                    self._on_since[rid] = None
-                elif rid in self._on_since and self._on_since[rid] is None:
-                    # Switched on since the last poll (unknown when it was on already at startup).
+                    self._seen_off.add(rid)
+                    self._on_since.pop(rid, None)
+                elif rid in self._seen_off:
+                    # Switched on since the last poll.
+                    self._seen_off.discard(rid)
                     self._on_since[rid] = now
-                else:
-                    self._on_since.setdefault(rid, None)
-                rad["_on_since"] = self._on_since[rid]
+                # None = it was already on at startup: only its last report counts.
+                rad["_on_since"] = self._on_since.get(rid)
             self.update_interval = timedelta(seconds=SCAN_INTERVAL_ON if any_on else SCAN_INTERVAL_OFF)
             return radiators
         except FerroliAuthError as err:
